@@ -12,10 +12,14 @@ data class Variant(
     val updateTime: Long,       // unix seconds, 0 when unknown
 ) {
     /** File name without the "(www.Farsroid.com).apk" tail, e.g. "Lightroom-Premium-11.6.12-Mod-Extra". */
-    val fileStem: String get() = url.substringAfterLast('/').substringBefore('(').removeSuffix(".apks").removeSuffix(".apk").trim('-', '_', ' ')
+    val fileStem: String get() = url.substringAfterLast('/').substringBefore('(')
+        .replace(Regex("""(?i)\.(apk|apks|xapk|apkm|zip)$"""), "").trim('-', '_', ' ')
 
-    /** .apks = split bundle: Android's own installer cannot open it (needs SAI or similar). */
-    val isBundle: Boolean get() = url.substringBefore('?').lowercase().let { it.endsWith(".apks") || it.endsWith(".xapk") || it.endsWith(".apkm") }
+    /** "APK", "XAPK"… */
+    val extension: String get() = url.substringBefore('?').substringAfterLast('.').uppercase()
+
+    /** Split bundle or archive (.apks, .xapk, .apkm, .zip): installed by Updrop's own installer. */
+    val isBundle: Boolean get() = extension in setOf("APKS", "XAPK", "APKM", "ZIP")
 
     /** Android ABI this file is built for, or null when the site gives no CPU (= universal). */
     val abi: String? get() = Abi.fromProcessor(processor)
@@ -182,7 +186,7 @@ object Labels {
         val headTag = (if (nameWords != null) headWords.filter { it.lowercase() !in nameWords } else headWords.drop(1)).joinToString(" ")
         val tailTag = cleanTail(tail).replace('-', ' ')
         val base = listOf(headTag, tailTag).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Standard" }
-        return if (v.isBundle) "$base · APKS" else base
+        return if (v.isBundle) "$base · ${v.extension}" else base
     }
 
     private val sizeRe = Regex("""(\d+(?:[.,]\d+)?)\s*(مگابایت|گیگابایت|کیلوبایت|MB|GB|KB)""", RegexOption.IGNORE_CASE)

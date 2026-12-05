@@ -23,8 +23,8 @@ android {
         applicationId = "app.updrop"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.1"
+        versionCode = 5
+        versionName = "1.2.0"
         // public repo whose latest GitHub Release Updrop installs as its own update
         buildConfigField("String", "GITHUB_REPO", "\"Hytyei/Updrop\"")
     }

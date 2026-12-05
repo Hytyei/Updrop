@@ -5,6 +5,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.updrop.data.DeviceInfo
 import app.updrop.data.Installed
+import app.updrop.data.PageInfo
+import app.updrop.data.SearchHit
+import app.updrop.install.Installer
+import app.updrop.install.Source
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import app.updrop.data.Repo
 import app.updrop.data.Settings
 import app.updrop.data.TrackedApp
@@ -21,6 +28,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+
+data class SearchState(
+    val query: String = "",
+    val hits: List<SearchHit> = emptyList(),
+    val loading: Boolean = false,
+    val searched: Boolean = false,
+    val error: String? = null,
+    val page: Int = 1,
+    val hasMore: Boolean = false,
+    val generation: Int = 0,
+)
+
+data class Peek(val hit: SearchHit, val info: PageInfo? = null, val error: String? = null, val adding: Boolean = false)
 
 enum class Status { UPDATE, NEW_BUILD, CURRENT, NOT_INSTALLED, ERROR }
 
@@ -50,6 +70,88 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _open = MutableStateFlow<String?>(null)
     val open = _open.asStateFlow()
 
+    // ── search ──
+    private val _searching = MutableStateFlow(false)
+    val searching = _searching.asStateFlow()
+    private val _search = MutableStateFlow(SearchState())
+    val search = _search.asStateFlow()
+    private val _peek = MutableStateFlow<Peek?>(null)
+    val peek = _peek.asStateFlow()
+    private var searchJob: Job? = null
+    private var peekJob: Job? = null
+
+    fun openSearch() { _searching.value = true }
+    fun closeSearch() { _searching.value = false; closePeek() }
+
+    /** Searches a moment after typing stops. */
+    fun typeQuery(q: String) {
+        _search.value = _search.value.copy(query = q)
+        searchJob?.cancel()
+        if (q.trim().length < 2) {
+            _search.value = SearchState(query = q, generation = _search.value.generation)
+            return
+        }
+        searchJob = viewModelScope.launch { delay(650); fetchHits(q.trim(), 1) }
+    }
+
+    fun runSearch() {
+        val q = _search.value.query.trim()
+        if (q.isEmpty()) return
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch { fetchHits(q, 1) }
+    }
+
+    fun loadMore() {
+        val s = _search.value
+        if (s.loading || !s.hasMore) return
+        searchJob = viewModelScope.launch { fetchHits(s.query.trim(), s.page + 1) }
+    }
+
+    private suspend fun fetchHits(q: String, page: Int) {
+        _search.value = _search.value.copy(loading = true, error = null)
+        try {
+            val hits = repo.search(q, page)
+            val old = if (page == 1) emptyList() else _search.value.hits
+            val merged = (old + hits).distinctBy { it.url }
+            _search.value = _search.value.copy(
+                hits = merged, loading = false, searched = true, page = page,
+                hasMore = hits.size >= 20 && merged.size > old.size && page < 8,
+                generation = if (page == 1) _search.value.generation + 1 else _search.value.generation,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _search.value = _search.value.copy(loading = false, searched = true, hasMore = false, error = e.message ?: "Network error")
+        }
+    }
+
+    fun peek(hit: SearchHit) {
+        _peek.value = Peek(hit)
+        peekJob?.cancel()
+        peekJob = viewModelScope.launch {
+            try {
+                val info = repo.fetch(hit.url)
+                _peek.value = _peek.value?.copy(info = info)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _peek.value = _peek.value?.copy(error = "Couldn't read this page: ${e.message}")
+            }
+        }
+    }
+
+    fun closePeek() { peekJob?.cancel(); _peek.value = null }
+
+    fun watchPeeked() {
+        val p = _peek.value ?: return
+        if (p.adding) return
+        _peek.value = p.copy(adding = true)
+        add(p.hit.url) { err ->
+            if (err == null) _peek.value = null
+            else _peek.value = _peek.value?.copy(adding = false, error = err)
+        }
+    }
+
     /** Newer Updrop release on GitHub, if any. */
     private val _selfUpdate = MutableStateFlow<AppUpdate?>(null)
     val selfUpdate = _selfUpdate.asStateFlow()
@@ -69,7 +171,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun installSelf(ctx: android.content.Context) {
         val u = _selfUpdate.value ?: return
         if (_selfProgress.value != null) return
-        downloadedSelf?.takeIf { it.exists() && it.name.contains(u.version) }?.let { SelfUpdate.install(ctx, it); return }
+        downloadedSelf?.takeIf { it.exists() && it.name.contains(u.version) }?.let { Installer.install(ctx, Source.Path(it), it.name); return }
         _selfError.value = null
         _selfProgress.value = 0f
         viewModelScope.launch {
@@ -77,7 +179,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val f = SelfUpdate.download(ctx, u) { p -> _selfProgress.value = p }
                 downloadedSelf = f
                 _selfProgress.value = null
-                SelfUpdate.install(ctx, f)
+                Installer.install(ctx, Source.Path(f), f.name)
             } catch (e: Exception) {
                 _selfProgress.value = null
                 _selfError.value = e.message ?: "Update failed"
@@ -159,27 +261,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setPreferred(url: String, kind: String?) = repo.setPreferred(url, kind)
     fun learnSigner(url: String, flavour: String, sha: String) = repo.learnSigner(url, flavour, sha)
 
-    /** Package being uninstalled so a conflicting file can be installed afterwards, with its download id. */
-    private var pending: Pair<String, Long>? = null
-
-    fun uninstallThenInstall(ctx: android.content.Context, pkg: String, downloadId: Long) {
-        pending = pkg to downloadId
-        ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_DELETE, android.net.Uri.parse("package:$pkg")))
-    }
-
-    /** Called when the app comes back to the front: finishes a pending uninstall-then-install. */
+    /** Called when the app comes back to the front. */
     fun onResume(ctx: android.content.Context) {
         refreshInstalled()
-        val (pkg, id) = pending ?: return
-        pending = null
-        // the uninstall can finish a moment after its dialog closes, so watch for a few seconds
-        viewModelScope.launch {
-            repeat(12) {
-                if (DeviceInfo.installed(ctx, pkg) == null) { install(ctx, id); refreshInstalled(); return@launch }
-                kotlinx.coroutines.delay(500)
-            }
-            // still installed: the user cancelled the uninstall
-        }
+        Installer.onResume(ctx)
     }
 
     fun saveSettings(s: Settings) {

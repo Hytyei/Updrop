@@ -49,7 +49,7 @@ fun StatusPill(status: Status, modifier: Modifier = Modifier) {
         Status.NOT_INSTALLED -> "NOT INSTALLED" to C.Faint
         Status.ERROR -> "ERROR" to C.Bad
     }
-    val c by animateColorAsState(color, tween(500), label = "pill")
+    val c by animateColorAsState(color, tween(Motion.BASE), label = "pill")
     val hot = status == Status.UPDATE || status == Status.NEW_BUILD
     Row(
         modifier.clip(RoundedCornerShape(50)).background(c.copy(alpha = if (hot) 0.14f else 0.07f))

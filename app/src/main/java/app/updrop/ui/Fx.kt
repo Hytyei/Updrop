@@ -8,7 +8,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -41,13 +40,15 @@ import kotlin.random.Random
 
 /** Slow green motes drifting upward. Drawn on pure black so most of the screen stays off. */
 @Composable
-fun SparkField(modifier: Modifier = Modifier, count: Int = 42, intensity: Float = 1f) {
+fun SparkField(modifier: Modifier = Modifier, count: Int = 22, intensity: Float = 1f) {
+    val still = reducedMotion()
     val seeds = remember {
         val r = Random(7)
         List(count) { floatArrayOf(r.nextFloat(), r.nextFloat(), 0.4f + r.nextFloat() * 1.6f, 0.02f + r.nextFloat() * 0.05f, r.nextFloat() * 6.28f) }
     }
     val time = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(still) {
+        if (still) return@LaunchedEffect
         val start = withFrameNanos { it }
         while (true) withFrameNanos { time.longValue = it - start }
     }
@@ -77,9 +78,12 @@ fun Modifier.glow(color: Color = C.Glow, alpha: Float = 0.35f, radius: Float = 1
 @Composable
 fun OrbitRing(size: Dp, active: Boolean, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     val inf = rememberInfiniteTransition(label = "orbit")
-    val angle by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(if (active) 2200 else 9000, easing = LinearEasing)), label = "a")
-    val breath by inf.animateFloat(0.55f, 1f, infiniteRepeatable(tween(1600, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "b")
-    val strength by animateFloatAsState(if (active) 1f else 0.35f, tween(600), label = "s")
+    val spin by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(if (active) 2200 else 9000, easing = LinearEasing)), label = "a")
+    val pulse by inf.animateFloat(0.55f, 1f, infiniteRepeatable(tween(1600, easing = Motion.EaseInOut), RepeatMode.Reverse), label = "b")
+    val still = reducedMotion()
+    val angle = if (still) -60f else spin
+    val breath = if (still) 0.8f else pulse
+    val strength by animateFloatAsState(if (active) 1f else 0.35f, tween(Motion.BASE), label = "s")
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize().glow(C.Glow, 0.28f * strength * breath, 1.05f)) {
             val w = 2.2.dp.toPx()
@@ -95,14 +99,18 @@ fun OrbitRing(size: Dp, active: Boolean, modifier: Modifier = Modifier, content:
     }
 }
 
-/** Little breathing status light. */
+/** Status light: pulses three times to catch the eye, then holds still. */
 @Composable
 fun PulseDot(color: Color, modifier: Modifier = Modifier, size: Dp = 8.dp) {
-    val inf = rememberInfiniteTransition(label = "pulse")
-    val p by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "p")
+    val p = remember { Animatable(0f) }
+    val still = reducedMotion()
+    LaunchedEffect(still) {
+        if (!still) repeat(3) { p.snapTo(0f); p.animateTo(1f, tween(1100, easing = Motion.EaseOut)) }
+        p.snapTo(1f)
+    }
     Canvas(modifier.size(size * 2.6f)) {
         val r = size.toPx() / 2
-        drawCircle(color.copy(alpha = (1 - p) * 0.5f), r * (1 + p * 1.6f))
+        drawCircle(color.copy(alpha = (1 - p.value) * 0.5f), r * (1 + p.value * 1.6f))
         drawCircle(color, r)
     }
 }
@@ -110,7 +118,7 @@ fun PulseDot(color: Color, modifier: Modifier = Modifier, size: Dp = 8.dp) {
 /** Moving light band across a bar while something loads. */
 @Composable
 fun ScanBar(active: Boolean, modifier: Modifier = Modifier) {
-    val vis by animateFloatAsState(if (active) 1f else 0f, tween(400), label = "v")
+    val vis by animateFloatAsState(if (active) 1f else 0f, tween(Motion.BASE), label = "v")
     val inf = rememberInfiniteTransition(label = "scan")
     val x by inf.animateFloat(-0.3f, 1.3f, infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing)), label = "x")
     Canvas(modifier) {
@@ -125,27 +133,36 @@ fun ScanBar(active: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
-/** Springy press feedback for any clickable surface. */
+/** Press feedback: a quick, small dip, released a touch slower. Interruptible. */
 @Composable
 fun Modifier.pressScale(source: MutableInteractionSource): Modifier {
     val pressed by source.collectIsPressedAsState()
-    val s by animateFloatAsState(if (pressed) 0.965f else 1f, spring(dampingRatio = 0.55f, stiffness = 600f), label = "press")
+    val s by animateFloatAsState(
+        if (pressed) 0.97f else 1f,
+        tween(if (pressed) 100 else 160, easing = Motion.EaseOut), label = "press",
+    )
     return this.graphicsLayer { scaleX = s; scaleY = s }
 }
 
-/** Staggered entrance: fades and lifts in once, delayed by [index]. */
+/** Items that already made their entrance (so scrolling back in a lazy list doesn't replay it). */
+private val entered = HashSet<String>()
+
+/** Staggered entrance: a short fade and lift, delayed by [index]. With [once], it plays only the first time. */
 @Composable
-fun Modifier.enter(index: Int): Modifier {
-    val a = remember { Animatable(0f) }
+fun Modifier.enter(index: Int, once: String? = null): Modifier {
+    val still = reducedMotion()
+    val skip = still || (once != null && once in entered)
+    val a = remember { Animatable(if (skip) 1f else 0f) }
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(60L * index.coerceAtMost(10))
-        a.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 180f))
+        if (once != null) entered.add(once)
+        if (a.value < 1f) {
+            kotlinx.coroutines.delay(40L * index.coerceIn(0, 6))
+            a.animateTo(1f, tween(Motion.BASE, easing = Motion.EaseOut))
+        }
     }
     return this.graphicsLayer {
-        alpha = a.value.coerceIn(0f, 1f)
-        translationY = (1 - a.value) * 48.dp.toPx()
-        val sc = 0.94f + 0.06f * a.value
-        scaleX = sc; scaleY = sc
+        alpha = a.value
+        translationY = (1 - a.value) * 10.dp.toPx()
     }
 }
 

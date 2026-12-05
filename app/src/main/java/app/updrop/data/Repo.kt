@@ -74,6 +74,21 @@ class Repo private constructor(private val context: Context) {
         }
     }
 
+    /** One page of Farsroid's own search. A 404 past the last page means "no more". */
+    suspend fun search(query: String, page: Int): List<SearchHit> = withContext(Dispatchers.IO) {
+        val q = java.net.URLEncoder.encode(query, "UTF-8")
+        val url = if (page <= 1) "https://www.farsroid.com/?s=$q" else "https://www.farsroid.com/page/$page/?s=$q"
+        val req = Request.Builder().url(url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36")
+            .header("Accept-Language", "fa,en;q=0.8")
+            .build()
+        http.newCall(req).execute().use { r ->
+            if (r.code == 404 && page > 1) return@withContext emptyList<SearchHit>()
+            if (!r.isSuccessful) error("Farsroid answered HTTP ${r.code}")
+            SearchParser.parse(r.body?.string() ?: error("Empty page"))
+        }
+    }
+
     /** Adds a page. Throws with a readable message when it is not a usable Farsroid app page. */
     suspend fun add(rawUrl: String): TrackedApp {
         val url = normalize(rawUrl) ?: error("That is not a farsroid.com link")

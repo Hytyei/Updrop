@@ -72,7 +72,25 @@ class CheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
 }
 
 object Notifier {
-    private const val CHANNEL = "builds"
+    const val CHANNEL = "builds"
+
+    fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
+        context, 2, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    /** Install prompts and results while Updrop is in the background. */
+    fun installer(context: Context, title: String, text: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        ensureChannel(context)
+        val n = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat).setColor(0xFF107C10.toInt())
+            .setContentTitle(title).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openApp(context)).setAutoCancel(true).build()
+        try { NotificationManagerCompat.from(context).notify(3, n) } catch (_: SecurityException) {}
+    }
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= 26) {

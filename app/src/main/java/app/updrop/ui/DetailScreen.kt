@@ -8,7 +8,12 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -83,6 +88,8 @@ import app.updrop.data.Variant
 import app.updrop.data.Versions
 import app.updrop.work.DlState
 import app.updrop.work.Downloads
+import app.updrop.install.Installer
+import app.updrop.install.Source
 
 @Composable
 fun DetailScreen(vm: MainViewModel, url: String, onBack: () -> Unit) {
@@ -98,7 +105,7 @@ fun DetailScreen(vm: MainViewModel, url: String, onBack: () -> Unit) {
     val status = statusOf(app, inst)
 
     Box(Modifier.fillMaxSize()) {
-        SparkField(count = 26, intensity = 0.7f)
+        SparkField(count = 16, intensity = 0.7f)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().navigationBarsPadding().padding(bottom = 40.dp)) {
             Row(Modifier.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = C.Text) }
@@ -201,7 +208,7 @@ private fun StatTile(label: String, value: String, sub: String, modifier: Modifi
     ) {
         Text(label, color = if (accent) C.Glow else C.Dim, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
         Spacer(Modifier.height(4.dp))
-        Text(value, color = if (accent) C.Lime else C.Text, fontSize = 20.sp, fontWeight = FontWeight.Black, maxLines = 1)
+        Text(value, color = if (accent) C.Lime else C.Text, fontSize = if (value.length > 13) 15.sp else 20.sp, fontWeight = FontWeight.Black, maxLines = 2)
         Text(sub, color = C.Dim, fontSize = 11.sp)
     }
 }
@@ -217,8 +224,6 @@ private fun VariantCard(app: TrackedApp, v: Variant, recommended: Boolean, reaso
         Downloads.watch(ctx, id).collect { state = it; if (it == null) dlId = null }
     }
     val inst = vm.installed.collectAsState().value[app.pageUrl]
-    var conflict by remember(v.url) { mutableStateOf<String?>(null) }   // why Android would refuse this file
-    var inspecting by remember(v.url) { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // when a download finishes, read the file's signing key so the card (and the recommendation) can show it
     LaunchedEffect(state?.finished) {
@@ -257,7 +262,7 @@ private fun VariantCard(app: TrackedApp, v: Variant, recommended: Boolean, reaso
             Chip(Abi.pretty(v.abi), if (v.abi == null || v.abi in DeviceInfo.supportedAbis) C.Glow else C.Bad)
             v.size?.let { Chip(it) }
             if (v.fresh) Chip("just updated", C.Lime)
-            if (v.isBundle) Chip("split .apks", C.Warn)
+            if (v.isBundle) Chip(v.extension + " bundle")
             when (sigMatch) {
                 true -> Chip("same signing key", C.Glow)
                 false -> Chip("different signing key", C.Bad)
@@ -283,8 +288,7 @@ private fun VariantCard(app: TrackedApp, v: Variant, recommended: Boolean, reaso
         Row(verticalAlignment = Alignment.CenterVertically) {
             val s = state
             val label = when {
-                inspecting -> "Checking the file…"
-                s?.finished == true -> if (v.isBundle) "Open in installer" else "Install"
+                s?.finished == true -> "Install"
                 s?.failed == true -> "Retry download"
                 s != null -> "${(s.fraction * 100).toInt()}%  ·  ${mb(s.done)} / ${if (s.total > 0) mb(s.total) else "?"}"
                 else -> "Download"
@@ -295,31 +299,13 @@ private fun VariantCard(app: TrackedApp, v: Variant, recommended: Boolean, reaso
                 modifier = Modifier.weight(1f),
             ) {
                 when {
-                    s?.finished == true && v.isBundle -> scope.launch {
-                        inspecting = true
-                        val uri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Downloads.publicBundleUri(ctx, v.url, s.id) }
-                        inspecting = false
-                        when {
-                            uri == null -> Toast.makeText(ctx, "The file is gone. Download it again.", Toast.LENGTH_LONG).show()
-                            !Downloads.openBundle(ctx, uri) -> Toast.makeText(ctx, "Saved in Download/Updrop. Install SAI (split APK installer) to open it.", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                    inspecting -> {}
                     s?.finished == true -> scope.launch {
-                        inspecting = true
-                        val a = inspect(ctx, s.id)
-                        inspecting = false
-                        a?.signer?.let { vm.learnSigner(app.pageUrl, v.flavour, it) }
-                        val i = inst
-                        conflict = when {
-                            a == null || i == null || (app.packageName != null && a.packageName != app.packageName) -> null
-                            a.signer != null && i.signer != null && a.signer != i.signer ->
-                                "This file is signed with a different key (${Signer.short(a.signer)}) than the ${app.name} on your phone (${Signer.short(i.signer)}). Android only updates an app with a file signed by the same key, so it would stop with \"package conflicts with an existing package\"."
-                            a.versionCode < i.versionCode ->
-                                "This file (${a.versionName ?: a.versionCode}) is older than the installed ${i.versionName}. Android blocks downgrades."
-                            else -> null
+                        val src = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            Downloads.localPath(ctx, s.id)?.let { Source.Path(java.io.File(it)) }
+                                ?: Downloads.publicBundleUri(ctx, v.url, s.id)?.let { Source.Content(it) }
                         }
-                        if (conflict == null) install(ctx, s.id)
+                        if (src == null) Toast.makeText(ctx, "The file is gone. Download it again.", Toast.LENGTH_LONG).show().also { Downloads.cancel(ctx, v.url); dlId = null; state = null }
+                        else Installer.install(ctx, src, v.url.substringAfterLast('/'), app.pageUrl, v.flavour)
                     }
                     s != null && !s.failed -> Downloads.cancel(ctx, v.url).also { dlId = null; state = null }
                     v.isBundle && Build.VERSION.SDK_INT < 29 &&
@@ -340,37 +326,6 @@ private fun VariantCard(app: TrackedApp, v: Variant, recommended: Boolean, reaso
         if (v.isBundle && state?.finished == true) {
             Text("Saved in Download/Updrop", color = C.Faint, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
         }
-    }
-
-    conflict?.let { why ->
-        val matching = app.variants.firstOrNull { it.url != v.url && Recommender.signatureMatch(app, it, inst) == true }
-        AlertDialog(
-            onDismissRequest = { conflict = null },
-            containerColor = C.CardHi,
-            title = { Text("Can't update in place", color = C.Text) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(why, color = C.Dim, fontSize = 14.sp)
-                    if (matching != null) Text(
-                        "\"${matching.labelIn(app.name)}\" is signed with the same key as your installed copy. Get that one instead to update without losing anything.",
-                        color = C.Glow, fontSize = 14.sp,
-                    )
-                    Text(
-                        "To install this file anyway, ${app.name} must be uninstalled first. Android deletes the app's data (saves, logins, settings) on uninstall, and without root no app can copy it out. Use the app's own backup, export or account sync before you continue.",
-                        color = C.Warn, fontSize = 13.sp,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    conflict = null
-                    val id = state?.id ?: return@TextButton
-                    val pkg = app.packageName ?: return@TextButton
-                    vm.uninstallThenInstall(ctx, pkg, id)
-                }) { Text("Uninstall & install", color = C.Bad) }
-            },
-            dismissButton = { TextButton(onClick = { conflict = null }) { Text("Cancel", color = C.Glow) } },
-        )
     }
 }
 
@@ -396,10 +351,19 @@ private fun DlButton(label: String, progress: Float, primary: Boolean, icon: and
             .clickable(src, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = Color.White, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        AnimatedContent(
+            targetState = icon to (if ('%' in label) "%" else label),
+            transitionSpec = {
+                (fadeIn(tween(Motion.FAST, easing = Motion.EaseOut)) + slideInVertically(tween(Motion.FAST, easing = Motion.EaseOut)) { it / 3 })
+                    .togetherWith(fadeOut(tween(100)))
+            },
+            label = "dl-label",
+        ) { (ic, key) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(ic, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (key == "%") label else key, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            }
         }
     }
 }
@@ -409,13 +373,4 @@ private fun mb(b: Long) = "%.0f MB".format(b / 1048576.0)
 private fun copy(ctx: Context, url: String) {
     ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", url))
     if (Build.VERSION.SDK_INT < 33) Toast.makeText(ctx, "Link copied", Toast.LENGTH_SHORT).show()
-}
-
-fun install(ctx: Context, id: Long) {
-    if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
-        Toast.makeText(ctx, "Allow Updrop to install apps, then tap Install again", Toast.LENGTH_LONG).show()
-        ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")))
-        return
-    }
-    if (!Downloads.install(ctx, id)) Toast.makeText(ctx, "The downloaded file is gone. Download it again.", Toast.LENGTH_LONG).show()
 }

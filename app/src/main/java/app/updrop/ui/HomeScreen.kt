@@ -33,6 +33,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -64,7 +67,7 @@ import app.updrop.data.TrackedApp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(vm: MainViewModel, onAdd: () -> Unit, onSettings: () -> Unit) {
+fun HomeScreen(vm: MainViewModel, onAdd: () -> Unit, onSettings: () -> Unit, onFile: () -> Unit) {
     val apps by vm.apps.collectAsState()
     val installed by vm.installed.collectAsState()
     val checking by vm.checking.collectAsState()
@@ -110,12 +113,19 @@ fun HomeScreen(vm: MainViewModel, onAdd: () -> Unit, onSettings: () -> Unit) {
                 itemsIndexed(sorted, key = { _, a -> a.pageUrl }) { i, app ->
                     AppCard(
                         app, installed[app.pageUrl], app.pageUrl in checking,
-                        Modifier.animateItem().enter(i),
+                        Modifier.animateItem().enter(i, once = app.pageUrl),
                     ) { vm.openApp(app.pageUrl) }
                 }
             }
         }
-        AddButton(onAdd, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(22.dp))
+        Row(
+            Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(22.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RoundButton(Icons.Rounded.FolderOpen, "Install a file", onFile)
+            RoundButton(Icons.Rounded.AddLink, "Add link", onAdd)
+            SearchButton(vm::openSearch)
+        }
     }
 }
 
@@ -235,7 +245,7 @@ private fun AppCard(app: TrackedApp, inst: Installed?, checking: Boolean, modifi
             .animateContentSize(),
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (hot) OrbitRing(60.dp, active = true) { AppIcon(app.iconUrl, 48.dp) }
+            if (hot) Box(Modifier.size(60.dp).glow(C.Glow, 0.3f, 1.05f).border(1.5.dp, C.Glow.copy(alpha = 0.7f), RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) { AppIcon(app.iconUrl, 48.dp) }
             else AppIcon(app.iconUrl, 52.dp, Modifier.padding(4.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -271,7 +281,7 @@ private fun Empty(onAdd: () -> Unit) {
         Spacer(Modifier.height(22.dp))
         Text("Nothing watched yet", color = C.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(
-            "Add a Farsroid app page. Updrop checks it in the background and tells you when a new build lands.",
+            "Search Farsroid or paste an app page. Updrop checks it in the background and tells you when a new build lands.",
             color = C.Dim, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 30.dp, vertical = 6.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
@@ -280,17 +290,28 @@ private fun Empty(onAdd: () -> Unit) {
 }
 
 @Composable
-private fun AddButton(onClick: () -> Unit, modifier: Modifier) {
+private fun SearchButton(onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     Row(
-        modifier.pressScale(src).glow(C.Glow, 0.3f, 1.6f).clip(RoundedCornerShape(50))
+        Modifier.pressScale(src).glow(C.Glow, 0.3f, 1.6f).clip(RoundedCornerShape(50))
             .background(Brush.horizontalGradient(listOf(C.Green, Color(0xFF1A9A1A))))
             .clickable(src, indication = null, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .height(54.dp).padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.Add, null, tint = Color.White)
-        Spacer(Modifier.width(6.dp))
-        Text("Add link", color = Color.White, fontWeight = FontWeight.Bold)
+        Icon(Icons.Rounded.Search, null, tint = Color.White)
+        Spacer(Modifier.width(8.dp))
+        Text("Search apps", color = Color.White, fontWeight = FontWeight.Bold)
     }
+}
+
+@Composable
+private fun RoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    Box(
+        Modifier.pressScale(src).size(54.dp).clip(RoundedCornerShape(50)).background(C.CardHi)
+            .border(1.dp, C.Green.copy(alpha = 0.55f), RoundedCornerShape(50))
+            .clickable(src, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, tint = C.Glow) }
 }

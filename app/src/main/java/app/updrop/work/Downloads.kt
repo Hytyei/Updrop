@@ -22,7 +22,7 @@ object Downloads {
     private fun prefs(c: Context) = c.getSharedPreferences("updrop-dl", Context.MODE_PRIVATE)
 
     /** True for split bundles (.apks/.xapk/.apkm): Android's own installer can't open them, SAI-style installers can. */
-    fun isBundle(url: String) = url.substringBefore('?').lowercase().let { it.endsWith(".apks") || it.endsWith(".xapk") || it.endsWith(".apkm") }
+    fun isBundle(url: String) = url.substringBefore('?').lowercase().let { it.endsWith(".apks") || it.endsWith(".xapk") || it.endsWith(".apkm") || it.endsWith(".zip") }
 
     private fun fileName(url: String) = Uri.parse(url).lastPathSegment?.replace(Regex("""[^\w.\-()]"""), "_") ?: "update.apk"
 

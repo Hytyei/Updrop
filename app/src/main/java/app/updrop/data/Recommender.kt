@@ -30,7 +30,7 @@ object Recommender {
                 false -> s -= 80
                 null -> {}
             }
-            if (v.isBundle) s -= 30 // .apks needs a split installer, a plain .apk is easier
+            if (v.isBundle) s -= 5 // all else equal, a plain .apk is the simpler install
             if (preferredFlavour != null && v.kind.substringBefore('@') == preferredFlavour) s += 50
             s -= app.variants.indexOf(v) // keep page order as the last tie-break
             return s
@@ -51,7 +51,7 @@ object Recommender {
                 false -> add("!Signed with a different key than your installed copy: Android will ask you to uninstall first, and the app's data will be lost")
                 null -> if (installed != null && app.signers.isNotEmpty()) add("Signing key not checked yet: Updrop checks it after the download")
             }
-            if (best.isBundle) add("!Split bundle (.apks): install it with SAI or a similar split-APK installer")
+            if (best.isBundle) add("${best.extension} bundle: Updrop picks the parts made for this phone")
             if (best.fresh) add("Marked as just updated on the site")
             if (installed != null && app.latestVersion != null) {
                 val c = Versions.compare(app.latestVersion, installed.versionName)
